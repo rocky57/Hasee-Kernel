@@ -15,7 +15,7 @@ import tempfile
 import threading
 import time
 
-VERSION = '1.5'
+VERSION = '1.8'
 SYS = Path('/sys/bus/pci/devices')
 DEV = Path('/dev/dri')
 STATE = Path(os.environ.get('XDG_STATE_HOME', str(Path.home()/'.local/state')))/'hasee-gpu'
@@ -160,7 +160,13 @@ def probe_wayland(target,gpus,env=None):
     if not r or r[0] or not r[1].get('WAYLAND_DISPLAY') or not shutil.which('eglinfo'):
         return dict(ok=False,reason='Native Wayland EGL test unavailable (Bumblebee/X11 or no eglinfo)')
     _,e,backend=r
-    rc,out=command(['eglinfo','-B'],dict(e,LC_ALL='C'),25)
+    # Restrict the probe to Wayland and Mesa GLVND; the prior all-device probe
+    # crashed while enumerating the proprietary Fermi GPU. Never change global EGL.
+    mesa = Path('/usr/share/glvnd/egl_vendor.d/50_mesa.json')
+    if not mesa.is_file():
+        return dict(ok=False,reason='Mesa EGL vendor manifest unavailable')
+    e['__EGL_VENDOR_LIBRARY_FILENAMES'] = str(mesa)
+    rc,out=command(['eglinfo','-B','-p','wayland'],dict(e,LC_ALL='C'),25)
     actual=wayland_renderer(out)
     return dict(ok=rc==0 and kind(actual)==target,backend=backend,renderer=actual,exit=rc,egl=out[-18000:])
 
@@ -184,7 +190,13 @@ def power_snapshot():
             if 0<v<150:
                 temps[f'{p.name}/{name}/{f.name}']=v
     cpu=[v for k,v in temps.items() if '/coretemp/' in k]
-    return dict(ac=any(online) if online else None,cpu_max_c=max(cpu) if cpu else None,temperatures=temps)
+    fans={}
+    for p in Path('/sys/class/hwmon').glob('hwmon*'):
+        if read(p/'name')=='hasee_fan':
+            for f in p.glob('fan*_input'):
+                try: fans[f.name]=int(read(f))
+                except (TypeError,ValueError): pass
+    return dict(ac=any(online) if online else None,cpu_max_c=max(cpu) if cpu else None,temperatures=temps,fan_rpm=fans)
 
 
 def auto_candidates(power):

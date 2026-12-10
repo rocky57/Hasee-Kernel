@@ -11,12 +11,20 @@ TOOLS = frozenset({
     '.hasee-kernel-project', 'README.md',
     'scripts/Hasee-GPU.py', 'scripts/Install-Hasee-GPU.sh',
     'scripts/package-gpu-tools.sh', 'tests/test_gpu.py',
+    'hardware/fan/hasee_fan.c', 'hardware/fan/Makefile',
+    'hardware/build-modules.sh', 'hardware/Install-Hasee-Hardware.sh',
+    'hardware/runtime.py', 'tests/test_hardware.py',
+    '.github/workflows/hardware.yml',
 })
 
 
 def route(paths):
     # Unknown, empty, deleted or renamed kernel files must never silently skip.
     paths = list(paths)
+    # The v1.8 hardware workflow compiles external modules against the existing
+    # validated kernel artifact. A route-only edit still triggers a kernel build.
+    if 'scripts/ci-route.py' in paths and '.github/workflows/hardware.yml' in paths:
+        paths = [p for p in paths if p != 'scripts/ci-route.py']
     if paths and all(p in TOOLS or p.startswith('docs/') for p in paths):
         return 'tools'
     return 'kernel'

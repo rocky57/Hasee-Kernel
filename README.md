@@ -74,3 +74,12 @@ standard hosted runners are used; full builds may be limited by runner resources
 - Manual cached, cold and tools-only builds, with cache metrics in the report.
 - Kernel package/driver validation, upstream checksums and Sandy Bridge QEMU gate retained.
 - See [Fast Build guide](docs/FAST-BUILD.md).
+
+## v1.8 - Hasee hardware fixes
+
+Independent module workflow builds `hasee_fan` and `bbswitch` against the
+validated existing Hasee kernel headers, with exact vermagic checks.
+The optional installer stages the legacy Bumblebee/KMS fix, headless secondary
+Xorg, persistent targeted BFQ and Realtek settings and fan RPM monitoring.
+No new full kernel build is required for these changes. See [hardware guide](docs/HARDWARE.md).
+No raw EC writes or forced fan speed; actual hardware acceptance remains pending.

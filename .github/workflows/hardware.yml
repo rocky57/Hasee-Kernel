@@ -1,0 +1,67 @@
+name: Hasee hardware fixes (fan and bbswitch)
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'hardware/**'
+      - 'tests/test_hardware.py'
+      - 'scripts/Hasee-GPU.py'
+      - '.github/workflows/hardware.yml'
+  workflow_dispatch:
+    inputs:
+      kernel_run:
+        description: Successful Hasee kernel build run ID (default is v1.6)
+        default: '48589295179'
+        type: string
+permissions:
+  contents: read
+  actions: read
+jobs:
+  modules:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Validate source and hardware policy
+        run: |
+          for f in hardware/*.sh; do bash -n "$f"; done
+          python3 -m unittest discover -s tests -v
+      - name: Download exact successful kernel artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REQUESTED_RUN: ${{ inputs.kernel_run }}
+        run: |
+          set -Eeuo pipefail
+          run=${REQUESTED_RUN:-48589295179}
+          [[ $run =~ ^[0-9]+$ ]]
+          [[ $(gh run view "$run" --repo "$GITHUB_REPOSITORY" --json conclusion --jq .conclusion) == success ]]
+          gh run download "$run" --repo "$GITHUB_REPOSITORY" -n Hasee-Kernel-Manjaro-x86_64 -D "$RUNNER_TEMP/kernel"
+          (cd "$RUNNER_TEMP/kernel"; sha256sum -c SHA256SUMS)
+      - name: Build fan and bbswitch modules in Manjaro
+        run: |
+          set -Eeuo pipefail
+          mkdir -p out/hardware "$RUNNER_TEMP/hardware-work"
+          trap 'sudo chown -R "$(id -u):$(id -g)" out/hardware' EXIT
+          docker run --rm --platform linux/amd64 \
+            -v "$GITHUB_WORKSPACE:/project:ro" \
+            -v "$RUNNER_TEMP/kernel:/input:ro" \
+            -v "$RUNNER_TEMP/hardware-work:/work" \
+            -v "$GITHUB_WORKSPACE/out/hardware:/out" \
+            manjarolinux/base:latest bash /project/hardware/build-modules.sh
+      - name: Upload validated hardware fixes
+        uses: actions/upload-artifact@v4
+        with:
+          name: Hasee-Hardware-Fixes-v1.8
+          path: out/hardware/bundle/
+          if-no-files-found: error
+          retention-days: 30
+      - name: Upload module build diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Hasee-Hardware-Build-Report
+          path: out/hardware/report/
+          if-no-files-found: warn
+          retention-days: 14
