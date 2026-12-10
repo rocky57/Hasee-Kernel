@@ -42,3 +42,9 @@ LZ4 zswap, BFQ available, preserve security and thermal protections. HDD runtime
 scheduler selection is separate from build. No temperature gate or laptop build.
 Real hardware performance and boot still require validation. Public GitHub
 standard hosted runners are used; full builds may be limited by runner resources.
+
+## v1.3
+
+- Reuse the Manjaro container builder account and discover its home/group.
+- Keep RTS5138 (ums_realtek) as a module and disable Realtek driver AutoPM.
+- Keep ACPI EC, fan and table override support. No speculative fan or EC firmware changes.

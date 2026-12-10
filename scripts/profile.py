@@ -102,7 +102,8 @@ def validate(text):
         'LOCALVERSION':'"-hasee"','X86_64':'y','SMP':'y','MODULES':'y',
         'CPU_MITIGATIONS':'y','X86_INTEL_PSTATE':'y','HIGH_RES_TIMERS':'y',
         'ZSWAP':'y','IOSCHED_BFQ':'y','IKCONFIG_PROC':'y','DEBUG_INFO_BTF':'y',
-        'SUSPEND':'y','HIBERNATION':'y'}
+        'SUSPEND':'y','HIBERNATION':'y','USB_STORAGE_REALTEK':'m',
+        'REALTEK_AUTOPM':'n','ACPI_FAN':'y','ACPI_EC':'y','ACPI_TABLE_UPGRADE':'y'}
     for k,v in exact.items():
         require(cfg.get(k,'n') == v, f'final config: {k}={cfg.get(k)} expected {v}')
     for k in ('BTRFS_FS','SATA_AHCI','BLK_DEV_SD','DRM_I915','DRM_NOUVEAU','ATH9K','ATL1C',

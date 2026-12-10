@@ -8,10 +8,12 @@ trap 'df -h /work /out || true' EXIT
 pacman-key --init
 pacman-key --populate archlinux manjaro
 pacman -Syu --noconfirm --needed base-devel git python sudo gnupg libarchive clang llvm lld
-useradd -m -s /bin/bash builder
+source "$(dirname "${BASH_SOURCE[0]}")/ci-user.sh"
+ensure_builder_user
+mkdir -p /etc/sudoers.d
 printf 'builder ALL=(ALL) NOPASSWD: /usr/bin/pacman\n' > /etc/sudoers.d/hasee-builder
 chmod 0440 /etc/sudoers.d/hasee-builder
 visudo -cf /etc/sudoers.d/hasee-builder
-chown -R builder:builder /work /out
+chown -R "builder:$BUILDER_GROUP" /work /out
 # Keep host programs usable on the laptop too; kernel uses explicit Sandy Bridge.
-runuser -u builder -- env HOME=/home/builder LC_ALL=C MANJARO_REF="${MANJARO_REF:-}" HASEE_JOBS="${HASEE_JOBS:-4}" bash /project/scripts/build.sh
+runuser -u builder -- env HOME="$BUILDER_HOME" USER=builder LOGNAME=builder LC_ALL=C MANJARO_REF="${MANJARO_REF:-}" HASEE_JOBS="${HASEE_JOBS:-4}" bash /project/scripts/build.sh
