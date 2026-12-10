@@ -4,27 +4,67 @@ on:
     branches: [main]
   workflow_dispatch:
     inputs:
+      mode:
+        description: tools = userspace only; kernel = cached; full = cold rebuild and warm cache
+        required: true
+        type: choice
+        default: kernel
+        options:
+          - kernel
+          - tools
+          - full
       manjaro_ref:
         description: Optional full upstream Manjaro commit hash (blank = main)
         required: false
         type: string
 permissions:
   contents: read
-concurrency:
-  group: hasee-kernel-${{ github.ref }}
-  cancel-in-progress: false
 jobs:
-  build:
+  tools:
+    name: Fast tools and build routing
     runs-on: ubuntu-24.04
-    timeout-minutes: 350
+    timeout-minutes: 10
+    outputs:
+      kernel: ${{ steps.route.outputs.kernel }}
+      cold: ${{ steps.route.outputs.cold }}
+      mode: ${{ steps.route.outputs.mode }}
     steps:
       - uses: actions/checkout@v4
         with:
+          fetch-depth: 0
           persist-credentials: false
+      - name: Determine whether kernel rebuild is required
+        id: route
+        run: python3 scripts/ci-route.py
       - name: Validate repository scripts
         run: |
           for f in scripts/*.sh; do bash -n "$f"; done
           python3 -m unittest discover -s tests -v
+      - name: Package independent GPU tools
+        run: |
+          bash scripts/package-gpu-tools.sh out/gpu-tools
+          (cd out/gpu-tools && sha256sum -c SHA256SUMS)
+      - name: Upload GPU tools (independent of kernel build)
+        uses: actions/upload-artifact@v4
+        with:
+          name: Hasee-GPU-Tools
+          path: out/gpu-tools/
+          if-no-files-found: error
+          retention-days: 30
+  build:
+    name: Kernel build (ccache)
+    needs: tools
+    if: needs.tools.outputs.kernel == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    # Only kernel jobs serialize. Tools-only runs never wait behind a kernel.
+    concurrency:
+      group: hasee-kernel-build-${{ github.ref }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - name: Reclaim disposable runner disk space
         run: |
           df -h
@@ -36,21 +76,73 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends qemu-system-x86 busybox-static cpio libarchive-tools
           sudo apt-get clean
+      - name: Resolve upstream commit for safe source cache key
+        id: upstream
+        env:
+          REQUESTED_REF: ${{ inputs.manjaro_ref }}
+        shell: bash
+        run: |
+          ref="$REQUESTED_REF"
+          if [[ -n "$ref" ]]; then
+            [[ "$ref" =~ ^[0-9a-fA-F]{40}$ ]] || { echo 'Invalid upstream ref'; exit 2; }
+          else
+            ref=$(timeout 60 git ls-remote https://code.manjaro.org/packages/PKGBUILDs.git refs/heads/main | awk 'NR==1 {print $1}') || ref=''
+            if [[ ! "$ref" =~ ^[0-9a-fA-F]{40}$ ]]; then
+              echo 'WARNING: cannot pre-resolve upstream; build uses original main clone, source cache disabled.'
+              ref=''
+            fi
+          fi
+          printf 'ref=%s\n' "${ref,,}" >> "$GITHUB_OUTPUT"
+          mkdir -p "$RUNNER_TEMP/hasee-cache/ccache" "$RUNNER_TEMP/hasee-cache/sources"
+      - name: Restore compiler cache
+        id: compiler-cache
+        if: needs.tools.outputs.cold != 'true'
+        continue-on-error: true
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/hasee-cache/ccache
+          key: hasee-cc-v1-x86_64-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            hasee-cc-v1-x86_64-
+      - name: Restore sources (exact upstream commit only)
+        id: source-cache
+        if: needs.tools.outputs.cold != 'true' && steps.upstream.outputs.ref != ''
+        continue-on-error: true
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/hasee-cache/sources
+          key: hasee-src-v1-x86_64-${{ steps.upstream.outputs.ref }}
       - name: Build in Manjaro x86_64 container
         env:
-          MANJARO_REF: ${{ inputs.manjaro_ref }}
+          MANJARO_REF: ${{ steps.upstream.outputs.ref }}
+          BUILD_MODE: ${{ needs.tools.outputs.mode }}
+          CCACHE_RESTORE_OUTCOME: ${{ steps.compiler-cache.outcome }}
+          RESTORED_CCACHE: ${{ steps.compiler-cache.outputs.cache-matched-key }}
+          SOURCE_RESTORE_OUTCOME: ${{ steps.source-cache.outcome }}
+          RESTORED_SOURCE_CACHE: ${{ steps.source-cache.outputs.cache-matched-key }}
         shell: bash
         run: |
           set -o pipefail
-          mkdir -p "$GITHUB_WORKSPACE/out/report" "$GITHUB_WORKSPACE/out/packages" "$RUNNER_TEMP/hasee-build"
+          mkdir -p "$GITHUB_WORKSPACE/out/report" "$GITHUB_WORKSPACE/out/packages" "$RUNNER_TEMP/hasee-build" "$RUNNER_TEMP/hasee-cache/ccache" "$RUNNER_TEMP/hasee-cache/sources"
+          printf 'mode=%s\ncompiler_cache=%s\nsource_cache=%s\nresolved_upstream=%s\n' "$BUILD_MODE" "$RESTORED_CCACHE" "$RESTORED_SOURCE_CACHE" "$MANJARO_REF" > out/report/cache-restore.txt
+          # A failed restore can leave partial files: start with empty cache in that case.
+          if [[ -z "$RESTORED_CCACHE" || "$CCACHE_RESTORE_OUTCOME" != success ]]; then
+            rm -rf -- "$RUNNER_TEMP/hasee-cache/ccache"
+            mkdir -p "$RUNNER_TEMP/hasee-cache/ccache"
+          fi
+          if [[ -z "$RESTORED_SOURCE_CACHE" || "$SOURCE_RESTORE_OUTCOME" != success ]]; then
+            rm -rf -- "$RUNNER_TEMP/hasee-cache/sources"
+            mkdir -p "$RUNNER_TEMP/hasee-cache/sources"
+          fi
           docker pull --platform linux/amd64 manjarolinux/base:latest
           docker image inspect manjarolinux/base:latest --format '{{json .RepoDigests}}' > out/report/container-image.txt
-          trap 'sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE/out"; df -h' EXIT
+          trap 'sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE/out" "$RUNNER_TEMP/hasee-cache"; df -h' EXIT
           docker run --rm --platform linux/amd64 \
             -e MANJARO_REF -e HASEE_JOBS="$(nproc)" \
             -v "$GITHUB_WORKSPACE:/project:ro" \
             -v "$GITHUB_WORKSPACE/out:/out" \
             -v "$RUNNER_TEMP/hasee-build:/work" \
+            -v "$RUNNER_TEMP/hasee-cache:/cache" \
             manjarolinux/base:latest bash /project/scripts/ci-entry.sh 2>&1 | tee out/report/ci.log
       - name: Boot on emulated Sandy Bridge CPU
         run: bash scripts/smoke-boot.sh out/packages out/report
@@ -63,6 +155,27 @@ jobs:
           if-no-files-found: error
           compression-level: 0
           retention-days: 30
+      - name: Cache size and build statistics
+        id: cache-ready
+        if: always()
+        shell: bash
+        run: |
+          echo '### Kernel cache statistics' >> "$GITHUB_STEP_SUMMARY"
+          for f in out/report/cache-restore.txt out/report/source-cache.txt out/report/ccache-summary.txt out/report/ccache-stats.txt; do
+            if [[ -s "$f" ]]; then
+              printf '\n**%s**\n\n' "$(basename "$f")" >> "$GITHUB_STEP_SUMMARY"
+              echo '```' >> "$GITHUB_STEP_SUMMARY"
+              cat "$f" >> "$GITHUB_STEP_SUMMARY"
+              echo '```' >> "$GITHUB_STEP_SUMMARY"
+            fi
+          done
+          du -sh "$RUNNER_TEMP/hasee-cache/"* 2>/dev/null || true
+          if [[ -d "$RUNNER_TEMP/hasee-cache/ccache" ]] && grep -Eq '^cacheable=[1-9][0-9]* ' out/report/ccache-summary.txt 2>/dev/null; then
+            echo 'compiler=true' >> "$GITHUB_OUTPUT"
+          fi
+          if [[ -d "$RUNNER_TEMP/hasee-cache/sources" && -n $(find "$RUNNER_TEMP/hasee-cache/sources" -maxdepth 1 -type f -print -quit) ]]; then
+            echo 'sources=true' >> "$GITHUB_OUTPUT"
+          fi
       - name: Upload build diagnostics even on failure
         if: always()
         uses: actions/upload-artifact@v4
@@ -71,3 +184,17 @@ jobs:
           path: out/report/
           if-no-files-found: warn
           retention-days: 14
+      - name: Save updated compiler cache for the next build
+        if: success() && github.ref == 'refs/heads/main' && steps.cache-ready.outputs.compiler == 'true'
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/hasee-cache/ccache
+          key: hasee-cc-v1-x86_64-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Save verified downloads for the same upstream commit
+        if: success() && github.ref == 'refs/heads/main' && steps.cache-ready.outputs.sources == 'true' && steps.upstream.outputs.ref != '' && steps.source-cache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/hasee-cache/sources
+          key: hasee-src-v1-x86_64-${{ steps.upstream.outputs.ref }}

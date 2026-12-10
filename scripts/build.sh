@@ -7,7 +7,19 @@ R=/out/report
 P=/out/packages
 mkdir -p "$R" "$P" /work/build /work/downloads
 exec > >(tee -a "$R/build.log") 2>&1
-trap 'rc=$?; echo "Build exit=$rc"; df -h /work /out; exit "$rc"' EXIT
+source /project/scripts/ci-cache.sh
+finish_build() {
+  local rc=$?
+  set +e
+  report_ccache "$R"
+  echo "Build exit=$rc"
+  df -h /work /out /cache
+  exit "$rc"
+}
+trap finish_build EXIT
+if ! setup_ccache /work /cache/ccache; then
+  echo 'WARNING: ccache could not initialize; ordinary build.'
+fi
 JOBS=${HASEE_JOBS:-4}
 [[ $JOBS =~ ^[1-9][0-9]*$ ]]
 UPSTREAM=https://code.manjaro.org/packages/PKGBUILDs.git
@@ -22,6 +34,11 @@ else
   git clone --depth 1 --branch main "$UPSTREAM" upstream
 fi
 printf 'url=%s\ncommit=%s\n' "$UPSTREAM" "$(git -C upstream rev-parse HEAD)" | tee "$R/upstream.txt"
+# Reproducible timestamp for the exact upstream source revision; no relaxed
+# ccache hashing or compiler/ABI checks. Upstream recipe may set its own values.
+export SOURCE_DATE_EPOCH="$(git -C upstream show -s --format=%ct HEAD)"
+export KBUILD_BUILD_TIMESTAMP="$(date -u -d "@$SOURCE_DATE_EPOCH" '+%a %b %d %T UTC %Y')"
+export KBUILD_BUILD_USER=builder KBUILD_BUILD_HOST=hasee-ci
 cp -a upstream/core/linux618 /work/recipe
 cd /work/recipe
 makepkg --printsrcinfo > .SRCINFO.original
@@ -54,6 +71,17 @@ RUSTFLAGS="-C target-cpu=x86-64"
 COMPRESSZST=(zstd -c -T$JOBS -10 -)
 PKGEXT='.pkg.tar.zst'
 EOF
+# The cache contains only downloaded regular files, never a prepared build tree.
+# Verification is mandatory. A stale/corrupt source cache gets one clean retry.
+if ! python /project/scripts/source-cache.py restore /cache/sources /work/downloads | tee "$R/source-cache.txt"; then
+  echo 'WARNING: source cache restore failed; using fresh downloads.' | tee -a "$R/source-cache.txt"
+  find /work/downloads -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
+elif [[ -n $(find /work/downloads -maxdepth 1 -type f -print -quit) ]]; then
+  if ! makepkg --config /work/makepkg.conf --verifysource --noconfirm; then
+    echo 'WARNING: cached source verification failed; retrying with clean downloads.' | tee -a "$R/source-cache.txt"
+    find /work/downloads -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
+  fi
+fi
 # Upstream makepkg handles dependencies, verifies downloads and applies patches.
 # --nobuild stops after prepare(), so the CPU target can be applied to real source.
 makepkg --config /work/makepkg.conf --syncdeps --nobuild --noconfirm
@@ -75,9 +103,12 @@ makepkg --config /work/makepkg.conf --noextract --noconfirm
 cp "$K/.config" "$R/post-build.config"
 python /project/scripts/profile.py validate "$K/.config"
 release=$(python /project/scripts/validate-packages.py "$P")
+python /project/scripts/validate-gpu-package.py "$P" | tee "$R/gpu-package-check.txt"
 [[ $release == "$(cat "$R/build-release.txt")" ]]
 printf '%s\n' "$release" > "$P/build-release.txt"
-cp /project/scripts/Install-Hasee-Kernel.sh /project/scripts/validate-packages.py "$P/"
-(cd "$P" && sha256sum ./*.pkg.tar.zst ./build-release.txt ./Install-Hasee-Kernel.sh ./validate-packages.py > SHA256SUMS)
+cp /project/scripts/Install-Hasee-Kernel.sh /project/scripts/validate-packages.py /project/scripts/Hasee-GPU.py /project/scripts/Install-Hasee-GPU.sh /project/docs/GPU.md "$P/"
+(cd "$P" && sha256sum ./*.pkg.tar.zst ./build-release.txt ./Install-Hasee-Kernel.sh ./validate-packages.py ./Hasee-GPU.py ./Install-Hasee-GPU.sh ./GPU.md > SHA256SUMS)
 ls -lh "$P"
+# Only after package and final config validation; a cache write failure is nonfatal.
+python /project/scripts/source-cache.py snapshot /work/downloads /cache/sources | tee -a "$R/source-cache.txt" || echo 'WARNING: source snapshot not saved'
 echo "PASS: ready to install $release"

@@ -36,3 +36,13 @@ for m in nvidia bbswitch; do
 done
 printf '\nInstalled %s. Original kernel preserved. No automatic reboot.\n' "$rel"
 echo 'Select the hasee kernel in GRUB Advanced options for a trial boot.'
+# GPU helper is optional for boot; artifact checksum was verified above.
+# No live driver switching or extra package installs during kernel installation.
+if [[ -f ./Hasee-GPU.py ]]; then
+  if python3 ./Hasee-GPU.py install; then
+    echo 'GPU Manager installed. After boot, run hasee-gpu doctor in KDE.'
+  else
+    echo 'WARNING: GPU Manager installation failed; kernel installation is unchanged.' >&2
+    echo 'Retry separately: bash Install-Hasee-GPU.sh' >&2
+  fi
+fi

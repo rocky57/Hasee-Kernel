@@ -55,3 +55,22 @@ standard hosted runners are used; full builds may be limited by runner resources
 - Preserve upstream source/checksum/signing-key verification and reject replacement packages.
 - Save original and patched metadata before validation, and final config before/after build.
 - Run regression tests before the expensive build. GPU-manager integration is separate.
+
+## v1.5 - GPU Manager
+
+- Strict GLX renderer verification for Intel, Nouveau PRIME and legacy Bumblebee.
+- Auto profile prefers NVIDIA on AC with a cool CPU, otherwise Intel; explicit
+  profiles remain selectable. Optional NVIDIA-first Plasma Wayland trial.
+- One-boot Nouveau service, no permanent driver removal or GRUB modifications.
+- Driver presence validation in finished kernel packages and GPU policy tests.
+- Independent Hasee-GPU-Tools artifact available before kernel compilation.
+- Local hardware diagnostics and reversible installation. See [GPU guide](docs/GPU.md).
+- Physical Hasee graphics, temperatures, and legacy DKMS remain unverified in CI.
+
+## v1.6 - Fast Build
+
+- Independent GPU tools job; known userspace-only pushes skip the kernel.
+- ccache and exact-upstream-commit source cache; conservative cache validation.
+- Manual cached, cold and tools-only builds, with cache metrics in the report.
+- Kernel package/driver validation, upstream checksums and Sandy Bridge QEMU gate retained.
+- See [Fast Build guide](docs/FAST-BUILD.md).
