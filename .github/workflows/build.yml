@@ -1,0 +1,73 @@
+name: Build Hasee Performance Kernel
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      manjaro_ref:
+        description: Optional full upstream Manjaro commit hash (blank = main)
+        required: false
+        type: string
+permissions:
+  contents: read
+concurrency:
+  group: hasee-kernel-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Validate repository scripts
+        run: |
+          for f in scripts/*.sh; do bash -n "$f"; done
+          python3 -m unittest discover -s tests -v
+      - name: Reclaim disposable runner disk space
+        run: |
+          df -h
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/share/powershell /usr/share/swift /opt/hostedtoolcache /usr/local/.ghcup
+          docker image prune -af
+          df -h
+      - name: Install boot smoke-test tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends qemu-system-x86 busybox-static cpio libarchive-tools
+          sudo apt-get clean
+      - name: Build in Manjaro x86_64 container
+        env:
+          MANJARO_REF: ${{ inputs.manjaro_ref }}
+        shell: bash
+        run: |
+          set -o pipefail
+          mkdir -p "$GITHUB_WORKSPACE/out/report" "$GITHUB_WORKSPACE/out/packages" "$RUNNER_TEMP/hasee-build"
+          docker pull --platform linux/amd64 manjarolinux/base:latest
+          docker image inspect manjarolinux/base:latest --format '{{json .RepoDigests}}' > out/report/container-image.txt
+          trap 'sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE/out"; df -h' EXIT
+          docker run --rm --platform linux/amd64 \
+            -e MANJARO_REF -e HASEE_JOBS="$(nproc)" \
+            -v "$GITHUB_WORKSPACE:/project:ro" \
+            -v "$GITHUB_WORKSPACE/out:/out" \
+            -v "$RUNNER_TEMP/hasee-build:/work" \
+            manjarolinux/base:latest bash /project/scripts/ci-entry.sh 2>&1 | tee out/report/ci.log
+      - name: Boot on emulated Sandy Bridge CPU
+        run: bash scripts/smoke-boot.sh out/packages out/report
+      - name: Upload validated kernel and headers
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Hasee-Kernel-Manjaro-x86_64
+          path: out/packages/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 30
+      - name: Upload build diagnostics even on failure
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Hasee-Kernel-Build-Report
+          path: out/report/
+          if-no-files-found: warn
+          retention-days: 14
