@@ -48,3 +48,10 @@ standard hosted runners are used; full builds may be limited by runner resources
 - Reuse the Manjaro container builder account and discover its home/group.
 - Keep RTS5138 (ums_realtek) as a module and disable Realtek driver AutoPM.
 - Keep ACPI EC, fan and table override support. No speculative fan or EC firmware changes.
+
+## v1.4 - SRCINFO preflight fix
+
+- Parse empty optional makepkg fields, repeated keys and variable whitespace.
+- Preserve upstream source/checksum/signing-key verification and reject replacement packages.
+- Save original and patched metadata before validation, and final config before/after build.
+- Run regression tests before the expensive build. GPU-manager integration is separate.

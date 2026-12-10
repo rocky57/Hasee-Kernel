@@ -25,14 +25,17 @@ printf 'url=%s\ncommit=%s\n' "$UPSTREAM" "$(git -C upstream rev-parse HEAD)" | t
 cp -a upstream/core/linux618 /work/recipe
 cd /work/recipe
 makepkg --printsrcinfo > .SRCINFO.original
+cp .SRCINFO.original "$R/"
+cp PKGBUILD "$R/PKGBUILD.original"
+cp config "$R/config.original"
 version=$(awk -F ' = ' '/^[[:space:]]*pkgver = /{v=$2} /^[[:space:]]*pkgrel = /{r=$2} END{print v "-" r}' .SRCINFO.original)
 [[ $version == 6.18.*-* && $(vercmp "$version" 6.18.63-3) != -1 ]] || { echo "Upstream $version is older than reported installed kernel or wrong series"; exit 1; }
 echo "version=$version" | tee -a "$R/upstream.txt"
 python /project/scripts/profile.py recipe "$PWD" --report "$R"
 bash -n PKGBUILD
 makepkg --printsrcinfo > .SRCINFO.hasee
-python /project/scripts/profile.py srcinfo "$PWD"
 cp PKGBUILD .SRCINFO.original .SRCINFO.hasee config "$R/"
+python /project/scripts/profile.py srcinfo "$PWD"
 # If future upstream recipe includes PGP signatures, import only its listed keys.
 while read -r key; do
   [[ -n $key ]] || continue
@@ -59,8 +62,8 @@ mapfile -t roots < <(find /work/build -type f -name .config -printf '%h\n' | whi
 [[ ${#roots[@]} == 1 ]] || { echo "Expected one source tree, found ${#roots[@]}"; exit 1; }
 K=${roots[0]}
 python /project/scripts/profile.py cpu "$K" --report "$R"
-python /project/scripts/profile.py validate "$K/.config"
 cp "$K/.config" "$R/final.config"
+python /project/scripts/profile.py validate "$K/.config"
 (cd "$K"; make -s kernelrelease) | tee "$R/build-release.txt"
 gcc --version | head -n1
 rustc --version || true
@@ -69,6 +72,7 @@ pacman -Q > "$R/build-dependencies.txt"
 df -h /work
 # Do not extract/prepare again: it would discard the explicit CPU target patch.
 makepkg --config /work/makepkg.conf --noextract --noconfirm
+cp "$K/.config" "$R/post-build.config"
 python /project/scripts/profile.py validate "$K/.config"
 release=$(python /project/scripts/validate-packages.py "$P")
 [[ $release == "$(cat "$R/build-release.txt")" ]]

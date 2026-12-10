@@ -60,11 +60,19 @@ def recipe_text(text, old, new):
 
 
 def srcinfo(text):
+    """Parse makepkg metadata, including blank values and repeated keys.
+
+    Never silently discard malformed metadata or split a value containing '='.
+    Empty optional values are preserved; validators decide whether they are valid.
+    """
     result = {}
-    for line in text.splitlines():
-        if ' = ' in line:
-            k,v = line.strip().split(' = ',1)
-            result.setdefault(k,[]).append(v)
+    for lineno,line in enumerate(text.splitlines(),1):
+        if not line.strip() or line.lstrip().startswith('#'):
+            continue
+        m = re.fullmatch(r'[ \t]*([A-Za-z0-9_]+)[ \t]*=[ \t]*(.*)',line)
+        require(m is not None, f'malformed SRCINFO line {lineno}: {line[:160]!r}')
+        k,v = m.groups()
+        result.setdefault(k,[]).append(v.rstrip(' \t'))
     return result
 
 
@@ -72,17 +80,27 @@ def check_srcinfo(p):
     a,b = [srcinfo((p/f).read_text()) for f in ('.SRCINFO.original','.SRCINFO.hasee')]
     require(b.get('pkgbase') == [CUSTOM], 'wrong pkgbase')
     require(set(b.get('pkgname',[])) == {CUSTOM,CUSTOM+'-headers'}, 'wrong package names')
-    require(a.get('pkgver') == b.get('pkgver') and a.get('pkgrel') == b.get('pkgrel'), 'version changed')
+    for key in ('pkgver','pkgrel'):
+        require(len(a.get(key,[])) == 1 and len(b.get(key,[])) == 1
+                and bool(a[key][0]) and a[key] == b[key], f'invalid or changed {key}')
     require(re.fullmatch(r'6\.18\.\d+', b['pkgver'][0]), 'not 6.18 stable')
+    require(len(b.get('pkgname',[])) == 2, 'duplicate package name')
     old,new = [(p/f).read_bytes() for f in ('config.original','config')]
-    for k, v in a.items():
+    # Compare in both directions. New keys are not permitted to sneak in new
+    # sources, signing keys or checksum arrays. Existing upstream SKIP entries
+    # are preserved, never introduced by the adapter.
+    for k in sorted(a.keys() | b.keys()):
+        v = a.get(k,[])
         if k == 'source' or k.startswith('source_') or k == 'validpgpkeys':
-            require(b.get(k) == v, f'upstream sources/keys changed: {k}')
+            require(b.get(k,[]) == v, f'upstream sources/keys changed: {k}')
+            require(all(v), f'empty source/signing-key value: {k}')
         if re.match(r'^(md5|sha1|sha224|sha256|sha384|sha512|b2)sums(?:_|$)',k):
             algo=k.split('sums')[0]; algo='blake2b' if algo=='b2' else algo
             x,y=[hashlib.new(algo,z).hexdigest() for z in (old,new)]
-            require(b.get(k) == [y if i.lower()==x else i for i in v], f'unexpected checksum change {k}')
-    require(not b.get('replaces'), 'custom package must not replace others')
+            require(all(v), f'empty checksum: {k}')
+            require(b.get(k,[]) == [y if i.lower()==x else i for i in v], f'unexpected checksum change {k}')
+        if k == 'replaces' or k.startswith('replaces_'):
+            require(not any(b.get(k,[])), 'custom package must not replace others: '+k)
     print('PASS: independent packages and unchanged upstream source verification')
 
 
